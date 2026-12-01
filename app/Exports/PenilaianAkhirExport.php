@@ -2,22 +2,27 @@
 
 namespace App\Exports;
 
+use App\Models\PenilaianAkhir;
 use Maatwebsite\Excel\Concerns\FromCollection;
+use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithMapping;
-use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithStyles;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class PenilaianAkhirExport implements FromCollection, WithHeadings, WithMapping, ShouldAutoSize, WithStyles
+class PenilaianAkhirExport implements FromCollection, ShouldAutoSize, WithHeadings, WithMapping, WithStyles
 {
     protected $praktikum;
+
     protected $grades;
 
-    public function __construct($praktikum, array $grades)
+    protected $meetingSlots;
+
+    public function __construct($praktikum, array $grades, ?array $meetingSlots = null)
     {
         $this->praktikum = $praktikum;
         $this->grades = $grades;
+        $this->meetingSlots = $meetingSlots ?? PenilaianAkhir::resolveMeetingSlots($praktikum);
     }
 
     public function collection()
@@ -29,10 +34,11 @@ class PenilaianAkhirExport implements FromCollection, WithHeadings, WithMapping,
     {
         $headings = ['NPM', 'Nama'];
 
-        for ($i = 1; $i <= $this->praktikum->jumlah_modul; $i++) {
-            $headings[] = "M{$i} Prak";
-            $headings[] = "M{$i} Ast";
-            $headings[] = "M{$i} Dos";
+        foreach ($this->meetingSlots as $slot) {
+            $prefix = $slot['short_label'];
+            $headings[] = "{$prefix} Prak";
+            $headings[] = "{$prefix} Ast";
+            $headings[] = "{$prefix} Dos";
         }
 
         $headings[] = 'Lprn';
@@ -62,36 +68,14 @@ class PenilaianAkhirExport implements FromCollection, WithHeadings, WithMapping,
             $pendaftaran->praktikan->user->name,
         ];
 
-        $schedulesList = $pendaftaran->praktikum->jadwals()
-            ->orderBy('tanggal', 'asc')
-            ->orderBy('waktu_mulai', 'asc')
-            ->get();
+        $slotScores = PenilaianAkhir::extractSlotScores($pendaftaran, $this->meetingSlots);
+        $nilaiDosen = is_array($g['nilai_dosen'] ?? null) ? $g['nilai_dosen'] : [];
 
-        for ($i = 1; $i <= $this->praktikum->jumlah_modul; $i++) {
-            $targetTitle = "Modul " . $i;
-
-            $pres = $pendaftaran->presensis->first(function ($p) use ($targetTitle, $i) {
-                if (!$p->jadwal) return false;
-                $jTitle = $p->jadwal->judul_modul;
-                return strcasecmp($jTitle, $targetTitle) === 0 
-                    || str_contains(strtolower($jTitle), strtolower($targetTitle))
-                    || str_contains(strtolower($jTitle), "modul " . $i);
-            });
-            $prakScore = ($pres && $pres->penilaian) ? $pres->penilaian->nilai : 0;
-
-            $tugas = $pendaftaran->tugasAsistensis->first(function ($t) use ($targetTitle, $i) {
-                $tTitle = $t->judul;
-                return strcasecmp($tTitle, $targetTitle) === 0 
-                    || str_contains(strtolower($tTitle), strtolower($targetTitle))
-                    || str_contains(strtolower($tTitle), "modul " . $i);
-            });
-            $astScore = $tugas ? ($tugas->nilai ?? 0) : 0;
-
-            $dosScore = $g['nilai_dosen'][$i] ?? 0;
-
-            $row[] = $prakScore;
-            $row[] = $astScore;
-            $row[] = $dosScore;
+        foreach ($this->meetingSlots as $slot) {
+            $i = $slot['index'];
+            $row[] = $slotScores['prak'][$i] ?? 0;
+            $row[] = $slotScores['ast'][$i] ?? 0;
+            $row[] = PenilaianAkhir::resolveDosenScoreForSlot($nilaiDosen, $slot);
         }
 
         $row[] = $g['nilai_laporan'] ?? 0;

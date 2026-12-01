@@ -18,50 +18,90 @@ class GugurSheetImport implements ToCollection
 
     public function collection(Collection $rows)
     {
-        $pendaftarans = PendaftaranPraktikum::with('praktikan')
+        foreach ($this->extractPreview($rows) as $item) {
+            if (! $item['is_valid'] || ! $item['pendaftaran_id']) {
+                continue;
+            }
+
+            PenilaianAkhir::updateOrCreate(
+                ['pendaftaran_id' => $item['pendaftaran_id']],
+                $item['payload']
+            );
+        }
+    }
+
+    /**
+     * Parse GUGUR worksheet rows into preview items without mutating the database.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public function extractPreview(Collection $rows, string $sheetName = 'GUGUR'): array
+    {
+        $pendaftarans = PendaftaranPraktikum::with(['praktikan.user', 'praktikum', 'penilaianAkhir', 'presensis.jadwal', 'presensis.penilaian', 'tugasAsistensis'])
             ->where('praktikum_id', $this->praktikumId)
             ->where('status', 'verified')
             ->get();
 
-        if ($pendaftarans->isEmpty()) {
-            return;
+        if ($rows->isEmpty()) {
+            return [];
         }
 
         // Skip the first 2 rows of headers (Row 1: headers, Row 2: empty, Row 3: data)
         $dataRows = $rows->slice(2);
+        $previewItems = [];
 
-        foreach ($dataRows as $row) {
-            $npm = trim((string)($row[0] ?? ''));
-            if (empty($npm)) {
+        foreach ($dataRows as $rIdx => $row) {
+            $rawNpm = trim((string) ($row[0] ?? ''));
+            if (empty($rawNpm)) {
                 continue;
             }
 
-            // Clean NPM formatting
-            $npm = preg_replace('/\s+/', '', $npm);
+            $cleanNpm = preg_replace('/\s+/', '', $rawNpm);
+            $rawNama = trim((string) ($row[1] ?? ''));
+            $alasan = trim((string) ($row[3] ?? ''));
 
-            // Find matching pendaftaran
-            $pendaftaran = $pendaftarans->first(function($item) use ($npm) {
-                return preg_replace('/\s+/', '', trim((string)$item->praktikan->npm)) === $npm;
+            $pendaftaran = $pendaftarans->first(function ($item) use ($cleanNpm) {
+                return preg_replace('/\s+/', '', trim((string) $item->praktikan->npm)) === $cleanNpm;
             });
 
-            if (!$pendaftaran) {
+            if (! $pendaftaran) {
+                $previewItems[] = [
+                    'type' => 'gugur',
+                    'sheet' => $sheetName,
+                    'row_number' => $rIdx + 1,
+                    'npm' => $rawNpm,
+                    'nama' => $rawNama !== '' ? $rawNama : '-',
+                    'pendaftaran_id' => null,
+                    'alasan' => $alasan,
+                    'is_valid' => false,
+                    'error' => 'NPM tidak terdaftar pada praktikum ini.',
+                    'payload' => null,
+                ];
+
                 continue;
             }
 
-            $alasan = trim((string)($row[3] ?? ''));
+            $penilaianAkhir = $pendaftaran->penilaianAkhir;
+            $nilaiDosen = $penilaianAkhir?->nilai_dosen ?? [];
+            $nilaiLaporan = $penilaianAkhir?->nilai_laporan ?? 0;
+            $nilaiTugasAkhir = $penilaianAkhir?->nilai_tugas_akhir ?? 0;
 
-            // Load existing PenilaianAkhir or create new
-            $penilaianAkhir = PenilaianAkhir::firstOrNew(['pendaftaran_id' => $pendaftaran->id]);
-            
-            $nilaiDosen = $penilaianAkhir->nilai_dosen ?? [];
-            $nilaiLaporan = $penilaianAkhir->nilai_laporan ?? 0;
-            $nilaiTugasAkhir = $penilaianAkhir->nilai_tugas_akhir ?? 0;
-
-            // Mark as gugur
             $calculated = PenilaianAkhir::calculateGrades($pendaftaran, $nilaiDosen, $nilaiLaporan, $nilaiTugasAkhir, true, $alasan);
 
-            $penilaianAkhir->fill($calculated);
-            $penilaianAkhir->save();
+            $previewItems[] = [
+                'type' => 'gugur',
+                'sheet' => $sheetName,
+                'row_number' => $rIdx + 1,
+                'npm' => $pendaftaran->praktikan->npm,
+                'nama' => $pendaftaran->praktikan->user->name ?? $rawNama,
+                'pendaftaran_id' => $pendaftaran->id,
+                'alasan' => $alasan,
+                'is_valid' => true,
+                'error' => null,
+                'payload' => $calculated,
+            ];
         }
+
+        return $previewItems;
     }
 }

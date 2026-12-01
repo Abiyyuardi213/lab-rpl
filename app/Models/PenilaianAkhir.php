@@ -47,11 +47,217 @@ class PenilaianAkhir extends Model
         return $this->belongsTo(PendaftaranPraktikum::class, 'pendaftaran_id');
     }
 
+    public static function isTugasAkhirTitle(?string $title): bool
+    {
+        $lower = strtolower(trim((string) $title));
+
+        return $lower !== '' && (str_contains($lower, 'tugas akhir') || str_contains($lower, 'ta ') || str_contains($lower, 'akhir'));
+    }
+
+    private static function normalizeTitle(?string $title): string
+    {
+        return strtolower(trim((string) preg_replace('/\s+/', ' ', (string) $title)));
+    }
+
+    private static function matchesSlotTitle(?string $title, int $index, string $normalizedSlotLabel = ''): bool
+    {
+        $norm = self::normalizeTitle($title);
+        if ($norm === '') {
+            return false;
+        }
+
+        if ($normalizedSlotLabel !== '' && ($norm === $normalizedSlotLabel || str_contains($norm, $normalizedSlotLabel))) {
+            return true;
+        }
+
+        return (bool) preg_match('/\b(?:pertemuan|modul)\s*0*'.$index.'(?!\d)/i', $norm);
+    }
+
+    /**
+     * Resolve dynamic meeting slots for a practicum from its non-TA schedules,
+     * grouping multi-session and susulan schedules by normalized title,
+     * with fallback to 1..jumlah_modul when no schedules exist yet.
+     *
+     * @return array<int, array{index:int, short_label:string, label:string, normalized_label:string, jadwal_ids:array<int, int|string>}>
+     */
+    public static function resolveMeetingSlots(Praktikum $praktikum, $schedules = null): array
+    {
+        if ($schedules === null) {
+            $schedules = $praktikum->relationLoaded('jadwals')
+                ? $praktikum->jadwals
+                : JadwalPraktikum::where('praktikum_id', $praktikum->id)
+                    ->orderBy('tanggal', 'asc')
+                    ->orderBy('waktu_mulai', 'asc')
+                    ->get();
+        }
+
+        $sorted = collect($schedules)
+            ->filter(fn ($s) => ! self::isTugasAkhirTitle($s->judul_modul))
+            ->sortBy(fn ($s) => sprintf('%s %s %010d', $s->tanggal ?? '', $s->waktu_mulai ?? '', (int) $s->id))
+            ->values();
+
+        $groups = [];
+
+        // Pass 1: Establish canonical chronological order from regular (non-susulan) schedules
+        foreach ($sorted->where('is_susulan', false) as $s) {
+            $label = trim((string) $s->judul_modul);
+            $norm = self::normalizeTitle($label);
+            if ($norm === '') {
+                continue;
+            }
+            if (! isset($groups[$norm])) {
+                $groups[$norm] = [
+                    'label' => $label,
+                    'normalized_label' => $norm,
+                    'jadwal_ids' => [],
+                ];
+            }
+            $groups[$norm]['jadwal_ids'][] = $s->id;
+        }
+
+        // Pass 2: Attach susulan schedules to their matching meeting group (or append if standalone)
+        foreach ($sorted->where('is_susulan', true) as $s) {
+            $label = trim((string) $s->judul_modul);
+            $norm = self::normalizeTitle($label);
+            if ($norm === '') {
+                continue;
+            }
+            if (! isset($groups[$norm])) {
+                $groups[$norm] = [
+                    'label' => $label,
+                    'normalized_label' => $norm,
+                    'jadwal_ids' => [],
+                ];
+            }
+            $groups[$norm]['jadwal_ids'][] = $s->id;
+        }
+
+        if (! empty($groups)) {
+            $slots = [];
+            $i = 1;
+            foreach ($groups as $group) {
+                $slots[] = [
+                    'index' => $i,
+                    'short_label' => 'P'.$i,
+                    'label' => $group['label'],
+                    'normalized_label' => $group['normalized_label'],
+                    'jadwal_ids' => array_values(array_unique($group['jadwal_ids'])),
+                ];
+                $i++;
+            }
+
+            return $slots;
+        }
+
+        $fallbackCount = max(0, (int) $praktikum->jumlah_modul);
+        $slots = [];
+        for ($i = 1; $i <= $fallbackCount; $i++) {
+            $slots[] = [
+                'index' => $i,
+                'short_label' => 'P'.$i,
+                'label' => 'Pertemuan '.$i,
+                'normalized_label' => 'pertemuan '.$i,
+                'jadwal_ids' => [],
+            ];
+        }
+
+        return $slots;
+    }
+
+    /**
+     * Find an existing TugasAsistensi matching a resolved meeting slot,
+     * supporting both current meeting titles and legacy "Modul X" titles.
+     */
+    public static function findTugasForSlot($tugasList, array $slot): ?TugasAsistensi
+    {
+        $index = (int) $slot['index'];
+        $normLabel = (string) ($slot['normalized_label'] ?? '');
+
+        $candidates = collect($tugasList)->filter(function ($t) use ($index, $normLabel) {
+            return self::matchesSlotTitle($t->judul, $index, $normLabel);
+        });
+
+        if ($candidates->isEmpty()) {
+            return null;
+        }
+
+        return $candidates->first(fn ($t) => $t->nilai !== null) ?? $candidates->first();
+    }
+
+    /**
+     * Extract practical and assistance scores indexed by meeting slot number.
+     *
+     * @return array{prak: array<int, int>, ast: array<int, int>}
+     */
+    public static function extractSlotScores(PendaftaranPraktikum $pendaftaran, array $slots): array
+    {
+        $presensis = $pendaftaran->relationLoaded('presensis')
+            ? $pendaftaran->presensis
+            : $pendaftaran->presensis()->with(['jadwal', 'penilaian'])->get();
+
+        $tugasList = $pendaftaran->relationLoaded('tugasAsistensis')
+            ? $pendaftaran->tugasAsistensis
+            : $pendaftaran->tugasAsistensis()->get();
+
+        $prakScores = [];
+        $astScores = [];
+
+        foreach ($slots as $slot) {
+            $i = (int) $slot['index'];
+            $normLabel = (string) ($slot['normalized_label'] ?? '');
+            $jadwalIds = $slot['jadwal_ids'] ?? [];
+
+            $presCandidates = collect();
+            if (! empty($jadwalIds)) {
+                $presCandidates = $presensis->filter(fn ($p) => in_array($p->jadwal_id, $jadwalIds));
+            }
+            if ($presCandidates->isEmpty()) {
+                $presCandidates = $presensis->filter(function ($p) use ($i, $normLabel) {
+                    return $p->jadwal && self::matchesSlotTitle($p->jadwal->judul_modul, $i, $normLabel);
+                });
+            }
+
+            $presensi = $presCandidates->first(fn ($p) => $p->penilaian !== null) ?? $presCandidates->first();
+            $prakScores[$i] = ($presensi && $presensi->penilaian) ? (int) $presensi->penilaian->nilai : 0;
+
+            $tugas = self::findTugasForSlot($tugasList, $slot);
+            $astScores[$i] = $tugas ? (int) ($tugas->nilai ?? 0) : 0;
+        }
+
+        return [
+            'prak' => $prakScores,
+            'ast' => $astScores,
+        ];
+    }
+
+    /**
+     * Resolve lecturer score for a meeting slot, supporting integer keys and legacy labels.
+     */
+    public static function resolveDosenScoreForSlot(array $nilaiDosen, array $slot): int
+    {
+        $i = (int) $slot['index'];
+        $label = (string) ($slot['label'] ?? '');
+
+        $keys = [
+            $i,
+            (string) $i,
+            $label,
+            'Pertemuan '.$i,
+            'Modul '.$i,
+        ];
+
+        foreach ($keys as $key) {
+            if ($key !== '' && array_key_exists($key, $nilaiDosen) && $nilaiDosen[$key] !== null && $nilaiDosen[$key] !== '') {
+                return (int) $nilaiDosen[$key];
+            }
+        }
+
+        return 0;
+    }
+
     public static function calculateGrades(PendaftaranPraktikum $pendaftaran, array $nilaiDosen = [], ?int $nilaiLaporan = null, ?int $nilaiTugasAkhir = null, bool $isGugur = false, ?string $alasanGugur = null, $schedules = null): array
     {
         $praktikum = $pendaftaran->praktikum;
-        $jumlahModul = $praktikum->jumlah_modul;
-        $adaTugasAkhir = $praktikum->ada_tugas_akhir;
 
         $presensis = $pendaftaran->relationLoaded('presensis') ? $pendaftaran->presensis : $pendaftaran->presensis()->with(['jadwal', 'penilaian'])->get();
         if (! $schedules) {
@@ -61,14 +267,12 @@ class PenilaianAkhir extends Model
                 ->get();
         }
 
+        $slots = self::resolveMeetingSlots($praktikum, $schedules);
+        $totalMeetings = count($slots);
+
         // Auto-detect Tugas Akhir score from presensis if $nilaiTugasAkhir is null or 0
         $taPresensi = $presensis->first(function ($p) {
-            if (! $p->jadwal) {
-                return false;
-            }
-            $jTitle = strtolower($p->jadwal->judul_modul);
-
-            return str_contains($jTitle, 'tugas akhir') || str_contains($jTitle, 'ta ') || str_contains($jTitle, 'akhir');
+            return $p->jadwal && self::isTugasAkhirTitle($p->jadwal->judul_modul);
         });
 
         $autoTaScore = ($taPresensi && $taPresensi->penilaian) ? $taPresensi->penilaian->nilai : 0;
@@ -79,64 +283,29 @@ class PenilaianAkhir extends Model
 
         $adaTugasAkhir = $praktikum->ada_tugas_akhir || $taPresensi !== null || ($nilaiTugasAkhir ?? 0) > 0;
 
-        $prakScores = [];
-        for ($i = 1; $i <= $jumlahModul; $i++) {
-            $targetTitle = 'Modul '.$i;
-            $presensi = $presensis->first(function ($p) use ($targetTitle, $i) {
-                if (! $p->jadwal) {
-                    return false;
-                }
-                $jTitle = $p->jadwal->judul_modul;
-
-                return strcasecmp($jTitle, $targetTitle) === 0
-                    || str_contains(strtolower($jTitle), strtolower($targetTitle))
-                    || str_contains(strtolower($jTitle), 'modul '.$i);
-            });
-            $prakScores[$i] = ($presensi && $presensi->penilaian) ? $presensi->penilaian->nilai : 0;
-        }
-
-        $tugasList = $pendaftaran->relationLoaded('tugasAsistensis') ? $pendaftaran->tugasAsistensis : $pendaftaran->tugasAsistensis()->get();
-        $astScores = [];
-        for ($i = 1; $i <= $jumlahModul; $i++) {
-            $targetTitle = 'Modul '.$i;
-            $tugas = $tugasList->first(function ($t) use ($targetTitle, $i) {
-                $tTitle = $t->judul;
-
-                return strcasecmp($tTitle, $targetTitle) === 0
-                    || str_contains(strtolower($tTitle), strtolower($targetTitle))
-                    || str_contains(strtolower($tTitle), 'modul '.$i);
-            });
-            $astScores[$i] = $tugas ? ($tugas->nilai ?? 0) : 0;
-        }
+        $slotScores = self::extractSlotScores($pendaftaran, $slots);
+        $prakScores = $slotScores['prak'];
+        $astScores = $slotScores['ast'];
 
         $dosScores = [];
-        for ($i = 1; $i <= $jumlahModul; $i++) {
-            if (isset($nilaiDosen[$i])) {
-                $val = $nilaiDosen[$i];
-            } elseif (isset($nilaiDosen[(string) $i])) {
-                $val = $nilaiDosen[(string) $i];
-            } elseif (isset($nilaiDosen['Modul '.$i])) {
-                $val = $nilaiDosen['Modul '.$i];
-            } else {
-                $val = 0;
-            }
-            $dosScores[$i] = intval($val);
+        foreach ($slots as $slot) {
+            $dosScores[$slot['index']] = self::resolveDosenScoreForSlot($nilaiDosen, $slot);
         }
 
         $sumPrak = array_sum($prakScores);
         if ($adaTugasAkhir) {
-            $totalPrak = ($sumPrak + ($nilaiTugasAkhir ?? 0)) / ($jumlahModul + 1);
+            $totalPrak = ($sumPrak + ($nilaiTugasAkhir ?? 0)) / ($totalMeetings + 1);
         } else {
-            $totalPrak = $jumlahModul > 0 ? $sumPrak / $jumlahModul : 0;
+            $totalPrak = $totalMeetings > 0 ? $sumPrak / $totalMeetings : 0;
         }
 
         $sumAst = array_sum($astScores);
-        $totalAst = $jumlahModul > 0 ? $sumAst / $jumlahModul : 0;
+        $totalAst = $totalMeetings > 0 ? $sumAst / $totalMeetings : 0;
 
         $totalPrakAst = (($nilaiLaporan ?? 0) + $totalPrak + $totalAst) / 3;
 
         $sumDos = array_sum($dosScores);
-        $totalDos = $jumlahModul > 0 ? $sumDos / $jumlahModul : 0;
+        $totalDos = $totalMeetings > 0 ? $sumDos / $totalMeetings : 0;
 
         $nilaiAkhir = ($totalPrakAst * 0.4) + ($totalDos * 0.6);
 
@@ -198,12 +367,7 @@ class PenilaianAkhir extends Model
 
         // Auto-detect Tugas Akhir score from presensis if available
         $taPresensi = $presensis->first(function ($p) {
-            if (! $p->jadwal) {
-                return false;
-            }
-            $jTitle = strtolower($p->jadwal->judul_modul);
-
-            return str_contains($jTitle, 'tugas akhir') || str_contains($jTitle, 'ta ') || str_contains($jTitle, 'akhir');
+            return $p->jadwal && self::isTugasAkhirTitle($p->jadwal->judul_modul);
         });
         $autoTaScore = ($taPresensi && $taPresensi->penilaian) ? $taPresensi->penilaian->nilai : 0;
 
