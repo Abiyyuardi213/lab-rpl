@@ -16,6 +16,7 @@ use App\Models\TugasAsistensi;
 use App\Traits\HasActivityLog;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Maatwebsite\Excel\Facades\Excel;
 
 class PenilaianAkhirController extends Controller
@@ -54,6 +55,7 @@ class PenilaianAkhirController extends Controller
             'praktikan.user',
             'aslab.user',
             'penilaianAkhir',
+            'presensis.jadwal',
             'presensis.penilaian',
             'tugasAsistensis',
         ])
@@ -117,58 +119,19 @@ class PenilaianAkhirController extends Controller
         }
         sort($dosensList);
 
+        $meetingSlots = PenilaianAkhir::resolveMeetingSlots($praktikum, $schedules);
+
         $grades = [];
         foreach ($pendaftarans as $pendaftaran) {
-            // Compute module scores ahead of time by module number (1..jumlah_modul)
-            $prakScores = [];
-            $astScores = [];
-
-            for ($i = 1; $i <= $praktikum->jumlah_modul; $i++) {
-                $targetTitle = 'Modul '.$i;
-
-                // 1. Practical Score (Prak)
-                $pres = $pendaftaran->presensis->first(function ($p) use ($targetTitle, $i) {
-                    if (! $p->jadwal) {
-                        return false;
-                    }
-                    $jTitle = $p->jadwal->judul_modul;
-
-                    return strcasecmp($jTitle, $targetTitle) === 0
-                        || str_contains(strtolower($jTitle), strtolower($targetTitle))
-                        || str_contains(strtolower($jTitle), 'modul '.$i);
-                });
-                $prakScores[$i] = ($pres && $pres->penilaian) ? $pres->penilaian->nilai : 0;
-
-                // 2. Assistance Score (Ast)
-                $tugas = $pendaftaran->tugasAsistensis->first(function ($t) use ($targetTitle, $i) {
-                    $tTitle = $t->judul;
-
-                    return strcasecmp($tTitle, $targetTitle) === 0
-                        || str_contains(strtolower($tTitle), strtolower($targetTitle))
-                        || str_contains(strtolower($tTitle), 'modul '.$i);
-                });
-                $astScores[$i] = $tugas ? ($tugas->nilai ?? 0) : 0;
-            }
-
-            // Auto-detect Tugas Akhir score from presensis if a schedule exists with title containing Tugas Akhir / TA / Akhir
-            $taPresensi = $pendaftaran->presensis->first(function ($p) {
-                if (! $p->jadwal) {
-                    return false;
-                }
-                $jTitle = strtolower($p->jadwal->judul_modul);
-
-                return str_contains($jTitle, 'tugas akhir') || str_contains($jTitle, 'ta ') || str_contains($jTitle, 'akhir');
-            });
-            $autoTaScore = ($taPresensi && $taPresensi->penilaian) ? $taPresensi->penilaian->nilai : 0;
-
+            $slotScores = PenilaianAkhir::extractSlotScores($pendaftaran, $meetingSlots);
             $syncResult = PenilaianAkhir::syncRegistration($pendaftaran, $schedules);
 
             $grades[] = [
                 'pendaftaran' => $pendaftaran,
                 'grades' => $syncResult['data'],
                 'is_db' => $syncResult['is_db'],
-                'prak_scores' => $prakScores,
-                'ast_scores' => $astScores,
+                'prak_scores' => $slotScores['prak'],
+                'ast_scores' => $slotScores['ast'],
             ];
         }
 
@@ -180,7 +143,122 @@ class PenilaianAkhirController extends Controller
             return strcasecmp($nameA, $nameB);
         });
 
-        return view('admin.penilaian_akhir.show_praktikum', compact('praktikum', 'grades', 'aslabs', 'dosensList'));
+        $importPreview = session("penilaian_akhir_import_{$praktikum_id}");
+
+        return view('admin.penilaian_akhir.show_praktikum', compact('praktikum', 'grades', 'aslabs', 'dosensList', 'meetingSlots', 'importPreview'));
+    }
+
+    /**
+     * Parse an uploaded Excel file and stage preview data in session without saving yet.
+     */
+    public function previewImport(Request $request, $praktikum_id)
+    {
+        $request->validate([
+            'file_excel' => 'required|file|mimes:xlsx,xls|max:10240',
+        ]);
+
+        $praktikum = Praktikum::findOrFail($praktikum_id);
+        $preview = PenilaianAkhirImport::buildPreview($praktikum->id, $request->file('file_excel')->getRealPath());
+
+        if (empty($preview['nilai_rows']) && empty($preview['gugur_rows'])) {
+            return redirect()
+                ->route('admin.penilaian-akhir.praktikum', $praktikum_id)
+                ->with('error', 'File Excel tidak berisi baris data yang dapat dibaca.');
+        }
+
+        session(["penilaian_akhir_import_{$praktikum_id}" => $preview]);
+
+        return redirect()->route('admin.penilaian-akhir.praktikum', $praktikum_id);
+    }
+
+    /**
+     * Persist validated preview rows from session into PenilaianAkhir.
+     */
+    public function confirmImport($praktikum_id)
+    {
+        $praktikum = Praktikum::findOrFail($praktikum_id);
+        $sessionKey = "penilaian_akhir_import_{$praktikum_id}";
+        $preview = session($sessionKey);
+
+        if (! $preview || ($preview['valid_count'] ?? 0) === 0) {
+            return redirect()
+                ->route('admin.penilaian-akhir.praktikum', $praktikum_id)
+                ->with('error', 'Tidak ada data valid untuk disimpan. Silakan unggah dan preview file terlebih dahulu.');
+        }
+
+        $validIds = PendaftaranPraktikum::where('praktikum_id', $praktikum_id)
+            ->where('status', 'verified')
+            ->pluck('id')
+            ->flip();
+
+        $savedCount = 0;
+
+        DB::transaction(function () use ($preview, $validIds, &$savedCount) {
+            foreach ($preview['nilai_rows'] ?? [] as $item) {
+                if (! ($item['is_valid'] ?? false) || empty($item['pendaftaran_id']) || ! $validIds->has($item['pendaftaran_id'])) {
+                    continue;
+                }
+
+                PenilaianAkhir::updateOrCreate(
+                    ['pendaftaran_id' => $item['pendaftaran_id']],
+                    $item['payload']
+                );
+                $savedCount++;
+            }
+
+            foreach ($preview['gugur_rows'] ?? [] as $item) {
+                if (! ($item['is_valid'] ?? false) || empty($item['pendaftaran_id']) || ! $validIds->has($item['pendaftaran_id'])) {
+                    continue;
+                }
+
+                $existing = PenilaianAkhir::where('pendaftaran_id', $item['pendaftaran_id'])->first();
+                $payload = $item['payload'];
+                if ($existing && ! empty($existing->nilai_dosen)) {
+                    $pendaftaran = PendaftaranPraktikum::with(['praktikum', 'presensis.jadwal', 'presensis.penilaian', 'tugasAsistensis'])
+                        ->find($item['pendaftaran_id']);
+                    if ($pendaftaran) {
+                        $payload = PenilaianAkhir::calculateGrades(
+                            $pendaftaran,
+                            $existing->nilai_dosen,
+                            $existing->nilai_laporan ?? 0,
+                            $existing->nilai_tugas_akhir ?? 0,
+                            true,
+                            $item['alasan'] ?? ''
+                        );
+                    }
+                }
+
+                PenilaianAkhir::updateOrCreate(
+                    ['pendaftaran_id' => $item['pendaftaran_id']],
+                    $payload
+                );
+                $savedCount++;
+            }
+        });
+
+        session()->forget($sessionKey);
+
+        $this->logActivity(
+            'Import Penilaian Akhir',
+            'Admin mengimport nilai akhir praktikum (via preview): '.$praktikum->nama_praktikum,
+            ['praktikum_id' => $praktikum_id, 'saved_count' => $savedCount]
+        );
+
+        return redirect()
+            ->route('admin.penilaian-akhir.praktikum', $praktikum_id)
+            ->with('success', "Berhasil menyimpan {$savedCount} data nilai dari template.");
+    }
+
+    /**
+     * Cancel and clear staged import preview from session.
+     */
+    public function cancelImport($praktikum_id)
+    {
+        session()->forget("penilaian_akhir_import_{$praktikum_id}");
+
+        return redirect()
+            ->route('admin.penilaian-akhir.praktikum', $praktikum_id)
+            ->with('info', 'Preview import nilai dosen dibatalkan.');
     }
 
     /**
@@ -229,7 +307,13 @@ class PenilaianAkhirController extends Controller
         $aslabFilter = $request->query('aslab_id', '');
         $dosenFilter = $request->query('dosen_pengampu', '');
 
-        $query = PendaftaranPraktikum::with(['praktikan.user', 'aslab.user', 'penilaianAkhir', 'presensis.penilaian', 'tugasAsistensis', 'praktikum.jadwals'])
+        $schedules = $praktikum->jadwals()
+            ->orderBy('tanggal', 'asc')
+            ->orderBy('waktu_mulai', 'asc')
+            ->get();
+        $meetingSlots = PenilaianAkhir::resolveMeetingSlots($praktikum, $schedules);
+
+        $query = PendaftaranPraktikum::with(['praktikan.user', 'aslab.user', 'penilaianAkhir', 'presensis.jadwal', 'presensis.penilaian', 'tugasAsistensis'])
             ->where('praktikum_id', $praktikum_id)
             ->where('status', 'verified');
 
@@ -266,17 +350,7 @@ class PenilaianAkhirController extends Controller
 
         $grades = [];
         foreach ($pendaftarans as $pendaftaran) {
-            $taPres = $pendaftaran->presensis->first(function ($p) {
-                if (! $p->jadwal) {
-                    return false;
-                }
-                $jTitle = strtolower($p->jadwal->judul_modul);
-
-                return str_contains($jTitle, 'tugas akhir') || str_contains($jTitle, 'ta ') || str_contains($jTitle, 'akhir');
-            });
-            $autoTaScore = ($taPres && $taPres->penilaian) ? $taPres->penilaian->nilai : 0;
-
-            $syncResult = PenilaianAkhir::syncRegistration($pendaftaran);
+            $syncResult = PenilaianAkhir::syncRegistration($pendaftaran, $schedules);
 
             $grades[] = [
                 'pendaftaran' => $pendaftaran,
@@ -298,7 +372,7 @@ class PenilaianAkhirController extends Controller
         );
 
         return Excel::download(
-            new PenilaianAkhirExport($praktikum, $grades),
+            new PenilaianAkhirExport($praktikum, $grades, $meetingSlots),
             'matriks-penilaian-akhir-'.$praktikum->kode_praktikum.'.xlsx'
         );
     }
@@ -321,7 +395,7 @@ class PenilaianAkhirController extends Controller
             'alasan_gugur' => 'nullable|string',
         ]);
 
-        $pendaftaran = PendaftaranPraktikum::with(['praktikan.user', 'praktikum'])->findOrFail($pendaftaran_id);
+        $pendaftaran = PendaftaranPraktikum::with(['praktikan.user', 'praktikum', 'tugasAsistensis'])->findOrFail($pendaftaran_id);
         $praktikum = $pendaftaran->praktikum;
 
         $schedules = $praktikum->jadwals()
@@ -337,39 +411,36 @@ class PenilaianAkhirController extends Controller
         $isGugur = (bool) $request->input('is_gugur', false);
         $alasanGugur = $request->input('alasan_gugur');
 
+        $meetingSlots = PenilaianAkhir::resolveMeetingSlots($praktikum, $schedules);
+        $slotsByIndex = collect($meetingSlots)->keyBy('index');
+
         $nilaiDosen = [];
-        for ($i = 1; $i <= $praktikum->jumlah_modul; $i++) {
-            if (isset($nilaiDosenInput[$i])) {
-                $nilaiDosen[$i] = (int) $nilaiDosenInput[$i];
-            } elseif (isset($nilaiDosenInput[(string) $i])) {
-                $nilaiDosen[$i] = (int) $nilaiDosenInput[(string) $i];
-            } elseif (isset($nilaiDosenInput['Modul '.$i])) {
-                $nilaiDosen[$i] = (int) $nilaiDosenInput['Modul '.$i];
-            } else {
-                $nilaiDosen[$i] = 0;
-            }
+        foreach ($meetingSlots as $slot) {
+            $nilaiDosen[$slot['index']] = PenilaianAkhir::resolveDosenScoreForSlot($nilaiDosenInput, $slot);
         }
 
         $aslabId = $pendaftaran->aslab_id ?? Aslab::first()?->id;
 
         // 1. Update Presensi & PenilaianPraktikum (Nilai Prak)
-        foreach ($nilaiPraktikum as $modulIndex => $val) {
-            $modulNum = (int) $modulIndex;
-            if ($modulNum < 1 || $modulNum > $praktikum->jumlah_modul) {
+        foreach ($nilaiPraktikum as $slotIndex => $val) {
+            $idx = (int) $slotIndex;
+            $slot = $slotsByIndex->get($idx);
+            if (! $slot) {
                 continue;
             }
 
-            $targetTitle = 'Modul '.$modulNum;
-            $sched = $schedules->first(function ($s) use ($targetTitle, $modulNum, $pendaftaran) {
-                $match = strcasecmp($s->judul_modul, $targetTitle) === 0 || str_contains(strtolower($s->judul_modul), 'modul '.$modulNum);
-                if ($pendaftaran->sesi_id) {
-                    return $match && $s->sesi_id == $pendaftaran->sesi_id;
-                }
+            $jadwalIds = $slot['jadwal_ids'] ?? [];
+            $sched = null;
 
-                return $match;
-            }) ?? $schedules->first(function ($s) use ($targetTitle, $modulNum) {
-                return strcasecmp($s->judul_modul, $targetTitle) === 0 || str_contains(strtolower($s->judul_modul), 'modul '.$modulNum);
-            });
+            if (! empty($jadwalIds)) {
+                $candidates = $schedules->whereIn('id', $jadwalIds);
+                $sched = ($pendaftaran->sesi_id
+                    ? $candidates->first(fn ($s) => $s->sesi_id == $pendaftaran->sesi_id && ! $s->is_susulan)
+                        ?? $candidates->first(fn ($s) => $s->sesi_id == $pendaftaran->sesi_id)
+                    : null)
+                    ?? $candidates->first(fn ($s) => ! $s->is_susulan)
+                    ?? $candidates->first();
+            }
 
             if ($sched) {
                 $jamMasuk = ($sched->tanggal && $sched->waktu_mulai)
@@ -398,25 +469,21 @@ class PenilaianAkhirController extends Controller
         }
 
         // 2. Update TugasAsistensi (Nilai Ast)
-        foreach ($nilaiAsistensi as $modulIndex => $val) {
-            $modulNum = (int) $modulIndex;
-            if ($modulNum < 1 || $modulNum > $praktikum->jumlah_modul) {
+        foreach ($nilaiAsistensi as $slotIndex => $val) {
+            $idx = (int) $slotIndex;
+            $slot = $slotsByIndex->get($idx);
+            if (! $slot) {
                 continue;
             }
 
-            $targetTitle = 'Modul '.$modulNum;
-
-            // Check if student already has a tugas_asistensi matching "Modul X"
-            $existingTugas = $pendaftaran->tugasAsistensis->first(function ($t) use ($targetTitle, $modulNum) {
-                return strcasecmp($t->judul, $targetTitle) === 0 || str_contains(strtolower($t->judul), 'modul '.$modulNum);
-            });
-
-            $judulModul = $existingTugas ? $existingTugas->judul : $targetTitle;
+            // Preserve existing legacy title (e.g. "Modul X") if present so scores aren't duplicated
+            $existingTugas = PenilaianAkhir::findTugasForSlot($pendaftaran->tugasAsistensis, $slot);
+            $judulPertemuan = $existingTugas ? $existingTugas->judul : $slot['label'];
 
             TugasAsistensi::updateOrCreate(
                 [
                     'pendaftaran_id' => $pendaftaran->id,
-                    'judul' => $judulModul,
+                    'judul' => $judulPertemuan,
                 ],
                 [
                     'aslab_id' => $aslabId,
@@ -427,11 +494,7 @@ class PenilaianAkhirController extends Controller
         }
 
         // 3. Sync Tugas Akhir to Presensi & PenilaianPraktikum if a TA schedule exists
-        $taSched = $schedules->first(function ($s) {
-            $jTitle = strtolower($s->judul_modul);
-
-            return str_contains($jTitle, 'tugas akhir') || str_contains($jTitle, 'ta ') || str_contains($jTitle, 'akhir');
-        });
+        $taSched = $schedules->first(fn ($s) => PenilaianAkhir::isTugasAkhirTitle($s->judul_modul));
         if ($taSched && $nilaiTugasAkhir !== null) {
             $taJamMasuk = ($taSched->tanggal && $taSched->waktu_mulai)
                 ? Carbon::parse($taSched->tanggal.' '.$taSched->waktu_mulai)

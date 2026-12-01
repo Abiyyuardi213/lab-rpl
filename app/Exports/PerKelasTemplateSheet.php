@@ -2,31 +2,36 @@
 
 namespace App\Exports;
 
+use App\Models\PenilaianAkhir;
 use Illuminate\Support\Collection;
 use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithCustomStartCell;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
-use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
-use PhpOffice\PhpSpreadsheet\Style\Font;
-use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Style\Border;
+use PhpOffice\PhpSpreadsheet\Style\Fill;
 
 class PerKelasTemplateSheet implements FromCollection, ShouldAutoSize, WithCustomStartCell, WithEvents
 {
     protected $praktikum;
+
     protected $pendaftarans;
+
     protected $kelas;
+
     protected $dosenList;
 
-    public function __construct($praktikum, Collection $pendaftarans, $kelas, array $dosenList)
+    protected $meetingSlots;
+
+    public function __construct($praktikum, Collection $pendaftarans, $kelas, array $dosenList, ?array $meetingSlots = null)
     {
         $this->praktikum = $praktikum;
         $this->pendaftarans = $pendaftarans;
         $this->kelas = $kelas;
         $this->dosenList = $dosenList;
+        $this->meetingSlots = $meetingSlots ?? PenilaianAkhir::resolveMeetingSlots($praktikum);
     }
 
     public function startCell(): string
@@ -43,7 +48,7 @@ class PerKelasTemplateSheet implements FromCollection, ShouldAutoSize, WithCusto
                 $p->praktikan->user->name ?? '',
             ];
 
-            for ($i = 1; $i <= $this->praktikum->jumlah_modul; $i++) {
+            foreach ($this->meetingSlots as $slot) {
                 $row[] = 0;
             }
 
@@ -57,8 +62,8 @@ class PerKelasTemplateSheet implements FromCollection, ShouldAutoSize, WithCusto
     {
         $headings = ['NPM', 'Nama'];
 
-        for ($i = 1; $i <= $this->praktikum->jumlah_modul; $i++) {
-            $headings[] = "Nilai Dosen Modul {$i}";
+        foreach ($this->meetingSlots as $slot) {
+            $headings[] = "Nilai Dosen Pertemuan {$slot['index']}";
         }
 
         return $headings;
@@ -75,10 +80,10 @@ class PerKelasTemplateSheet implements FromCollection, ShouldAutoSize, WithCusto
                 // Write headings to row 2
                 $sheet->getDelegate()->fromArray($this->headings(), null, 'A2');
 
-                $dosenText = !empty($this->dosenList) ? implode(', ', $this->dosenList) : '-';
-                $infoText = $this->praktikum->nama_praktikum . ' (' . $this->praktikum->kode_praktikum . ')';
-                $infoText .= ' | Kelas: ' . ($this->kelas ?: '-');
-                $infoText .= ' | Dosen Pengampu: ' . $dosenText;
+                $dosenText = ! empty($this->dosenList) ? implode(', ', $this->dosenList) : '-';
+                $infoText = $this->praktikum->nama_praktikum.' ('.$this->praktikum->kode_praktikum.')';
+                $infoText .= ' | Kelas: '.($this->kelas ?: '-');
+                $infoText .= ' | Dosen Pengampu: '.$dosenText;
 
                 $sheet->mergeCells("A1:{$lastCol}1");
                 $sheet->getCell('A1')->setValue($infoText);

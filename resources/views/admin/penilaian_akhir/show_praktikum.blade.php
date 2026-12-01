@@ -11,7 +11,7 @@
                 <p class="text-sm text-zinc-500 font-medium italic mt-0.5">"{{ $praktikum->nama_praktikum }} ({{ $praktikum->kode_praktikum }})"</p>
             </div>
             <div class="flex items-center gap-3">
-                <a href="{{ route('admin.penilaian-akhir.export', array_merge([$praktikum->id], request()->query())) }}"
+                <a id="export-excel-link" href="{{ route('admin.penilaian-akhir.export', array_merge([$praktikum->id], request()->query())) }}"
                     class="inline-flex items-center gap-2 h-9 px-4 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold uppercase tracking-widest rounded-lg shadow-lg shadow-emerald-600/20 transition-all">
                     <i class="fas fa-file-excel text-xs"></i>
                     Export Excel
@@ -45,8 +45,8 @@
                             <p class="text-sm font-black text-zinc-800 mt-1 leading-tight">{{ $praktikum->periode_praktikum }}</p>
                         </div>
                         <div>
-                            <p class="text-[9px] font-bold text-zinc-400 uppercase tracking-widest">Sesi Modul</p>
-                            <p class="text-sm font-black text-zinc-800 mt-1 leading-tight">{{ $praktikum->jumlah_modul }} Modul</p>
+                            <p class="text-[9px] font-bold text-zinc-400 uppercase tracking-widest">Total Pertemuan</p>
+                            <p class="text-sm font-black text-zinc-800 mt-1 leading-tight">{{ count($meetingSlots) }} Pertemuan</p>
                         </div>
                         <div>
                             <p class="text-[9px] font-bold text-zinc-400 uppercase tracking-widest">Tugas Akhir (TA)</p>
@@ -79,7 +79,7 @@
                             <span class="text-[10px] text-zinc-400 font-bold uppercase tracking-widest">Excel / Spreadsheet</span>
                         </div>
                     </div>
-                    <form action="{{ route('admin.penilaian-akhir.import', $praktikum->id) }}" method="POST" enctype="multipart/form-data" class="mt-4 flex flex-col sm:flex-row gap-4 items-end">
+                    <form action="{{ route('admin.penilaian-akhir.import-preview', $praktikum->id) }}" method="POST" enctype="multipart/form-data" class="mt-4 flex flex-col sm:flex-row gap-4 items-end">
                         @csrf
                         <div class="flex-grow w-full space-y-1.5">
                             <label class="text-[9px] font-black text-zinc-400 uppercase tracking-widest pl-1">Pilih File Spreadsheet (.xlsx, .xls)</label>
@@ -94,18 +94,136 @@
                             </div>
                         </div>
                         <button type="submit" class="w-full sm:w-auto h-12 px-6 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold uppercase tracking-widest rounded-lg shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 flex-shrink-0">
-                            <i class="fas fa-upload"></i>
-                            Unggah & Rekap
+                            <i class="fas fa-eye"></i>
+                            Preview & Rekap
                         </button>
                     </form>
                 </div>
                 <div class="bg-amber-50 border border-amber-200/60 rounded-lg p-3 text-[10px] text-amber-800 mt-4 leading-relaxed font-medium">
                     <span class="font-bold"><i class="fas fa-info-circle mr-1"></i> PANDUAN:</span><br>
                     • <span class="font-bold">Download Template</span> → File Excel terpisah per kelas (P, Q, V) dengan NPM & Nama sudah terisi. Dosen tinggal mengisi nilai.<br>
-                    • <span class="font-bold">Format Import</span> → Sheet <b>NILAI</b>: Kolom <b>A</b> NPM, Kolom <b>B</b> Nama, lalu kolom berikutnya untuk Nilai Dosen per modul sesuai jumlah modul.
+                    • <span class="font-bold">Format Import</span> → Sheet <b>NILAI</b> / <b>Kelas</b>: Kolom <b>A</b> NPM, Kolom <b>B</b> Nama, lalu kolom Nilai Dosen per pertemuan (mendukung Pertemuan X maupun Modul X). Anda akan melihat preview terlebih dahulu sebelum nilai disimpan.
                 </div>
             </div>
         </div>
+
+        @if(!empty($importPreview))
+            <div class="rounded-xl border-2 border-emerald-500/40 bg-white shadow-sm overflow-hidden">
+                <div class="p-5 border-b border-zinc-100 bg-emerald-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                        <h3 class="text-sm font-black text-zinc-900 uppercase tracking-wider flex items-center gap-2">
+                            <i class="fas fa-clipboard-check text-emerald-600"></i>
+                            Review Import Nilai Dosen
+                        </h3>
+                        <p class="text-xs text-zinc-600 mt-1">
+                            <span class="font-bold text-emerald-700">{{ $importPreview['valid_count'] ?? 0 }} baris siap disimpan</span>
+                            @if(($importPreview['invalid_count'] ?? 0) > 0)
+                                · <span class="font-bold text-rose-600">{{ $importPreview['invalid_count'] }} baris dilewati (error)</span>
+                            @endif
+                        </p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <form action="{{ route('admin.penilaian-akhir.import-cancel', $praktikum->id) }}" method="POST">
+                            @csrf
+                            <button type="submit" class="h-9 px-4 bg-white hover:bg-rose-50 text-rose-600 border border-rose-200 text-xs font-bold uppercase tracking-wider rounded-lg transition-all">
+                                <i class="fas fa-times mr-1"></i> Batalkan
+                            </button>
+                        </form>
+                        @if(($importPreview['valid_count'] ?? 0) > 0)
+                            <form action="{{ route('admin.penilaian-akhir.import-confirm', $praktikum->id) }}" method="POST">
+                                @csrf
+                                <button type="submit" class="h-9 px-5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold uppercase tracking-wider rounded-lg shadow-sm transition-all">
+                                    <i class="fas fa-check mr-1"></i> Konfirmasi & Simpan
+                                </button>
+                            </form>
+                        @endif
+                    </div>
+                </div>
+
+                @if(!empty($importPreview['nilai_rows']))
+                    <div class="overflow-x-auto max-h-96 overflow-y-auto">
+                        <table class="w-full text-left border-collapse text-xs">
+                            <thead class="bg-zinc-50 border-b border-zinc-200 text-[10px] font-black text-zinc-500 uppercase tracking-wider sticky top-0">
+                                <tr>
+                                    <th class="px-4 py-3">Sheet / Baris</th>
+                                    <th class="px-4 py-3">NPM & Nama</th>
+                                    @foreach($meetingSlots as $slot)
+                                        <th class="px-3 py-3 text-center">{{ $slot['short_label'] }} Dos</th>
+                                    @endforeach
+                                    <th class="px-4 py-3 text-center">Nilai Akhir</th>
+                                    <th class="px-4 py-3">Status</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-zinc-100">
+                                @foreach($importPreview['nilai_rows'] as $item)
+                                    <tr class="{{ $item['is_valid'] ? 'hover:bg-zinc-50/50' : 'bg-rose-50/50' }}">
+                                        <td class="px-4 py-3 text-zinc-500 font-medium whitespace-nowrap">{{ $item['sheet'] }} #{{ $item['row_number'] }}</td>
+                                        <td class="px-4 py-3">
+                                            <div class="font-bold text-zinc-900">{{ $item['npm'] }}</div>
+                                            <div class="text-[11px] text-zinc-500">{{ $item['nama'] }}</div>
+                                        </td>
+                                        @foreach($meetingSlots as $slot)
+                                            @php
+                                                $idx = $slot['index'];
+                                                $oldVal = $item['old_nilai_dosen'][$idx] ?? 0;
+                                                $newVal = $item['new_nilai_dosen'][$idx] ?? 0;
+                                            @endphp
+                                            <td class="px-3 py-3 text-center whitespace-nowrap">
+                                                @if($item['is_valid'])
+                                                    @if($oldVal !== $newVal)
+                                                        <span class="text-zinc-400 line-through">{{ $oldVal }}</span>
+                                                        <span class="font-bold text-emerald-700 ml-1">{{ $newVal }}</span>
+                                                    @else
+                                                        <span class="text-zinc-600">{{ $newVal }}</span>
+                                                    @endif
+                                                @else
+                                                    <span class="text-zinc-300">-</span>
+                                                @endif
+                                            </td>
+                                        @endforeach
+                                        <td class="px-4 py-3 text-center whitespace-nowrap">
+                                            @if($item['is_valid'])
+                                                @if($item['old_nilai_akhir'] !== null)
+                                                    <span class="text-zinc-400">{{ number_format($item['old_nilai_akhir'], 2) }}</span>
+                                                    <span class="mx-1 text-zinc-300">→</span>
+                                                @endif
+                                                <span class="font-black text-zinc-900">{{ number_format($item['new_nilai_akhir'], 2) }} ({{ $item['new_nilai_huruf'] }})</span>
+                                            @else
+                                                <span class="text-zinc-300">-</span>
+                                            @endif
+                                        </td>
+                                        <td class="px-4 py-3">
+                                            @if($item['is_valid'])
+                                                <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 uppercase">Siap</span>
+                                            @else
+                                                <span class="inline-flex px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 uppercase">Error</span>
+                                                <div class="text-[10px] text-rose-600 font-semibold mt-0.5">{{ $item['error'] }}</div>
+                                            @endif
+                                        </td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+
+                @if(!empty($importPreview['gugur_rows']))
+                    <div class="p-4 border-t border-zinc-100 bg-zinc-50/40">
+                        <p class="text-[10px] font-black text-zinc-500 uppercase tracking-wider mb-2">Sheet GUGUR ({{ count($importPreview['gugur_rows']) }} baris)</p>
+                        <div class="space-y-1 text-xs">
+                            @foreach($importPreview['gugur_rows'] as $gItem)
+                                <div class="flex items-center justify-between px-3 py-1.5 rounded border {{ $gItem['is_valid'] ? 'bg-white border-zinc-200' : 'bg-rose-50 border-rose-200' }}">
+                                    <span><b>{{ $gItem['npm'] }}</b> — {{ $gItem['nama'] }} ({{ $gItem['alasan'] ?: 'Tanpa alasan' }})</span>
+                                    <span class="text-[10px] font-bold uppercase {{ $gItem['is_valid'] ? 'text-amber-700' : 'text-rose-600' }}">
+                                        {{ $gItem['is_valid'] ? 'Ditandai Gugur' : $gItem['error'] }}
+                                    </span>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
+            </div>
+        @endif
 
         <!-- Grade Matrix Table Card -->
         <div class="mt-6 rounded-xl border border-zinc-200 bg-white shadow-sm overflow-hidden">
@@ -124,12 +242,10 @@
                         <input type="text" id="search-input" name="search" value="{{ request('search') }}" placeholder="Cari NPM atau Nama..."
                             autocomplete="off"
                             class="w-full h-9 pl-9 pr-8 text-xs bg-white border border-zinc-200 rounded-lg shadow-sm focus:outline-none focus:border-[#001f3f] focus:ring-1 focus:ring-[#001f3f] transition-all">
-                        @if(request('search'))
-                            <a href="{{ route('admin.penilaian-akhir.praktikum', array_merge([$praktikum->id], request()->except('search'))) }}" 
-                                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 text-xs" title="Hapus pencarian">
-                                <i class="fas fa-times-circle"></i>
-                            </a>
-                        @endif
+                        <button type="button" id="clear-search-btn"
+                            class="{{ request('search') ? '' : 'hidden' }} absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 text-xs" title="Hapus pencarian">
+                            <i class="fas fa-times-circle"></i>
+                        </button>
                     </div>
 
                     <!-- Aslab Filter Select -->
@@ -185,12 +301,12 @@
                             <th class="sticky left-[140px] bg-zinc-50 z-20 px-6 py-4 min-w-[200px] max-w-[200px] w-[200px] border-r border-zinc-200 [will-change:transform]">Nama</th>
                             <th class="sticky left-[340px] bg-zinc-50 z-20 px-4 py-4 text-center min-w-[80px] max-w-[80px] w-[80px] border-r-2 border-zinc-200 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.06)] text-zinc-800 font-bold [will-change:transform]">Aksi</th>
                             
-                            <!-- Dynamic Modul Headers -->
-                            @for($i = 1; $i <= $praktikum->jumlah_modul; $i++)
-                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700">M{{ $i }} Prak</th>
-                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700">M{{ $i }} Ast</th>
-                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700 font-bold text-slate-800">M{{ $i }} Dos</th>
-                            @endfor
+                            <!-- Dynamic Meeting Headers -->
+                            @foreach($meetingSlots as $slot)
+                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700" title="{{ $slot['label'] }}">{{ $slot['short_label'] }} Prak</th>
+                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700" title="{{ $slot['label'] }}">{{ $slot['short_label'] }} Ast</th>
+                                <th class="px-3 py-4 text-center bg-zinc-100/50 border-r border-zinc-200 text-zinc-700 font-bold text-slate-800" title="{{ $slot['label'] }}">{{ $slot['short_label'] }} Dos</th>
+                            @endforeach
 
                             <th class="px-4 py-4 text-center border-r border-zinc-200 bg-amber-50/50 text-amber-800 font-bold">Lprn</th>
                             @if($praktikum->ada_tugas_akhir)
@@ -245,29 +361,18 @@
                                     </button>
                                 </td>
 
-                                @for($i = 1; $i <= $praktikum->jumlah_modul; $i++)
+                                @foreach($meetingSlots as $slot)
                                     @php
+                                        $i = $slot['index'];
                                         $prakScore = $gradeData['prak_scores'][$i] ?? 0;
                                         $astScore = $gradeData['ast_scores'][$i] ?? 0;
-                                        $dosArr = $g['nilai_dosen'] ?? [];
-                                        if (is_array($dosArr)) {
-                                            if (isset($dosArr[$i])) {
-                                                $dosScore = $dosArr[$i];
-                                            } elseif (isset($dosArr[(string)$i])) {
-                                                $dosScore = $dosArr[(string)$i];
-                                            } elseif (isset($dosArr['Modul ' . $i])) {
-                                                $dosScore = $dosArr['Modul ' . $i];
-                                            } else {
-                                                $dosScore = 0;
-                                            }
-                                        } else {
-                                            $dosScore = 0;
-                                        }
+                                        $dosArr = is_array($g['nilai_dosen'] ?? null) ? $g['nilai_dosen'] : [];
+                                        $dosScore = \App\Models\PenilaianAkhir::resolveDosenScoreForSlot($dosArr, $slot);
                                     @endphp
                                     <td class="px-3 py-4 text-center border-r border-zinc-100 bg-zinc-50/10">{{ $prakScore }}</td>
                                     <td class="px-3 py-4 text-center border-r border-zinc-100 bg-zinc-50/10">{{ $astScore }}</td>
                                     <td class="px-3 py-4 text-center border-r border-zinc-100 bg-zinc-100/10 font-bold {{ $dosScore > 0 ? 'text-[#001f3f]' : 'text-zinc-300' }}">{{ $dosScore }}</td>
-                                @endfor
+                                @endforeach
 
                                 <!-- Laporan -->
                                 <td class="px-4 py-4 text-center border-r border-zinc-100 bg-amber-50/10 font-semibold {{ ($g['nilai_laporan'] ?? 0) > 0 ? 'text-amber-800' : 'text-zinc-300' }}">
@@ -367,17 +472,18 @@
                     </div>
                 </div>
 
-                <!-- Module Grades Input Loop (Prak, Ast, Dosen) -->
+                <!-- Meeting Grades Input Loop (Prak, Ast, Dosen) -->
                 <div class="space-y-3">
                     <h4 class="text-[9px] font-black text-zinc-400 uppercase tracking-wider border-b border-zinc-100 pb-1 flex items-center gap-1.5">
                         <i class="fas fa-list-ol text-[#001f3f]"></i>
-                        Nilai Per Modul (Praktikum, Asistensi, Dosen)
+                        Nilai Per Pertemuan (Praktikum, Asistensi, Dosen)
                     </h4>
                     <div class="space-y-2.5">
-                        @for($i = 1; $i <= $praktikum->jumlah_modul; $i++)
+                        @foreach($meetingSlots as $slot)
+                            @php $i = $slot['index']; @endphp
                             <div class="p-3 bg-zinc-50/80 border border-zinc-200/80 rounded-xl space-y-2">
                                 <span class="text-[10px] font-black text-zinc-700 uppercase tracking-wider flex items-center gap-1.5">
-                                    <i class="fas fa-cube text-[#001f3f]"></i> Modul {{ $i }}
+                                    <i class="fas fa-cube text-[#001f3f]"></i> {{ $slot['short_label'] }} — {{ $slot['label'] }}
                                 </span>
                                 <div class="grid grid-cols-3 gap-2">
                                     <div>
@@ -397,7 +503,7 @@
                                     </div>
                                 </div>
                             </div>
-                        @endfor
+                        @endforeach
                     </div>
                 </div>
 
@@ -503,9 +609,10 @@
             document.getElementById('modal-student-name').innerText = studentName;
             document.getElementById('modal-student-npm').innerText = npm;
             
-            // Populate module scores (Prak, Ast, Dosen)
-            const jumlahModul = {{ $praktikum->jumlah_modul }};
-            for (let i = 1; i <= jumlahModul; i++) {
+            // Populate meeting scores (Prak, Ast, Dosen)
+            const meetingSlots = @json($meetingSlots);
+            meetingSlots.forEach(function (slot) {
+                const i = slot.index;
                 const inputPrak = document.getElementById('input-nilai-prak-' + i);
                 if (inputPrak) {
                     inputPrak.value = (prakScores && prakScores[i] !== undefined) ? prakScores[i] : 0;
@@ -521,17 +628,17 @@
                     let dosVal = 0;
                     if (grades && grades.nilai_dosen) {
                         const nd = grades.nilai_dosen;
-                        if (nd[i] !== undefined && nd[i] !== null) {
-                            dosVal = nd[i];
-                        } else if (nd[String(i)] !== undefined && nd[String(i)] !== null) {
-                            dosVal = nd[String(i)];
-                        } else if (nd['Modul ' + i] !== undefined && nd['Modul ' + i] !== null) {
-                            dosVal = nd['Modul ' + i];
+                        const keys = [i, String(i), slot.label, 'Pertemuan ' + i, 'Modul ' + i];
+                        for (const k of keys) {
+                            if (nd[k] !== undefined && nd[k] !== null && nd[k] !== '') {
+                                dosVal = nd[k];
+                                break;
+                            }
                         }
                     }
                     inputDos.value = dosVal;
                 }
-            }
+            });
             
             // Populate Lprn
             document.getElementById('input-nilai-laporan').value = grades.nilai_laporan || 0;
@@ -645,25 +752,32 @@
 
             const searchInput = document.getElementById('search-input');
             const filterForm = document.getElementById('filter-form');
+            const clearSearchBtn = document.getElementById('clear-search-btn');
+            const exportExcelLink = document.getElementById('export-excel-link');
+            const editModal = document.getElementById('modal-edit-nilai');
 
             if (searchInput && filterForm) {
-                // Restore cursor focus & position if search query exists
                 if (searchInput.value) {
                     const len = searchInput.value.length;
-                    searchInput.focus();
+                    searchInput.focus({ preventScroll: true });
                     searchInput.setSelectionRange(len, len);
                 }
 
                 let searchTimeout = null;
+                let hasPendingSync = false;
 
-                filterForm.addEventListener('submit', function () {
-                    clearTimeout(searchTimeout);
-                });
+                function syncExportLink(rawValue) {
+                    if (!exportExcelLink) return;
+                    const url = new URL(exportExcelLink.href, window.location.origin);
+                    if (rawValue.trim()) {
+                        url.searchParams.set('search', rawValue.trim());
+                    } else {
+                        url.searchParams.delete('search');
+                    }
+                    exportExcelLink.href = url.toString();
+                }
 
-                searchInput.addEventListener('input', function () {
-                    const query = this.value.toLowerCase().trim();
-
-                    // 1. Instant Client-Side Row Filtering (Zero latency)
+                function applyClientFilter(query) {
                     const rows = document.querySelectorAll('tbody tr.grade-row');
                     let visibleCount = 0;
 
@@ -684,15 +798,80 @@
                     if (noDataRow) {
                         noDataRow.style.display = (visibleCount === 0 && rows.length > 0) ? '' : 'none';
                     }
+                }
 
-                    // 2. Debounced Server-side Fetch (Jeda 5 detik jika tidak ada interaksi baru submit)
+                function isUserBusy() {
+                    if (editModal && !editModal.classList.contains('hidden')) {
+                        return true;
+                    }
+                    if (fileInput && fileInput.files && fileInput.files.length > 0) {
+                        return true;
+                    }
+                    const active = document.activeElement;
+                    if (active && active !== searchInput && ['INPUT', 'SELECT', 'TEXTAREA'].includes(active.tagName)) {
+                        return true;
+                    }
+                    return false;
+                }
+
+                function scheduleIdleRefresh() {
                     clearTimeout(searchTimeout);
+                    const query = searchInput.value.toLowerCase().trim();
+                    const currentUrlParam = (new URLSearchParams(window.location.search).get('search') || '').toLowerCase().trim();
+
+                    if (query === currentUrlParam) {
+                        hasPendingSync = false;
+                        return;
+                    }
+
+                    hasPendingSync = true;
                     searchTimeout = setTimeout(function () {
-                        const currentUrlParam = (new URLSearchParams(window.location.search).get('search') || '').toLowerCase().trim();
-                        if (query !== currentUrlParam) {
+                        if (isUserBusy()) {
+                            scheduleIdleRefresh();
+                            return;
+                        }
+                        const latestQuery = searchInput.value.toLowerCase().trim();
+                        if (latestQuery !== currentUrlParam) {
                             filterForm.submit();
+                        } else {
+                            hasPendingSync = false;
                         }
                     }, 5000);
+                }
+
+                filterForm.addEventListener('submit', function () {
+                    clearTimeout(searchTimeout);
+                    hasPendingSync = false;
+                });
+
+                searchInput.addEventListener('input', function () {
+                    const raw = this.value;
+                    if (clearSearchBtn) {
+                        clearSearchBtn.classList.toggle('hidden', raw.trim() === '');
+                    }
+                    applyClientFilter(raw.toLowerCase().trim());
+                    syncExportLink(raw);
+                    scheduleIdleRefresh();
+                });
+
+                if (clearSearchBtn) {
+                    clearSearchBtn.addEventListener('click', function () {
+                        searchInput.value = '';
+                        clearSearchBtn.classList.add('hidden');
+                        applyClientFilter('');
+                        syncExportLink('');
+                        searchInput.focus({ preventScroll: true });
+                        scheduleIdleRefresh();
+                    });
+                }
+
+                // Reset 5-second idle timer whenever user performs any action on the page
+                ['mousemove', 'mousedown', 'keydown', 'touchstart', 'scroll'].forEach(function (evt) {
+                    document.addEventListener(evt, function () {
+                        if (hasPendingSync) {
+                            scheduleIdleRefresh();
+                        }
+                    }, { passive: true, capture: true });
                 });
             }
         });
