@@ -2,26 +2,117 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\User;
-use App\Models\Role;
+use App\Exports\PraktikanExport;
 use App\Models\Praktikan;
+use App\Models\Praktikum;
+use App\Models\Role;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
+use Maatwebsite\Excel\Facades\Excel;
 
 class PraktikanController extends Controller
 {
-    public function index()
+    protected function buildFilteredQuery(Request $request, Role $praktikanRole)
+    {
+        $query = User::where('role_id', $praktikanRole->id)
+            ->with(['praktikan.pendaftarans.praktikum']);
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('name', 'like', "%{$search}%")
+                    ->orWhere('email', 'like', "%{$search}%")
+                    ->orWhere('username', 'like', "%{$search}%")
+                    ->orWhereHas('praktikan', function ($pq) use ($search) {
+                        $pq->where('npm', 'like', "%{$search}%")
+                            ->orWhere('jurusan', 'like', "%{$search}%")
+                            ->orWhere('no_hp', 'like', "%{$search}%");
+                    });
+            });
+        }
+
+        $status = $request->query('status');
+        if ($status === '1' || $status === 'active') {
+            $query->where('status', true);
+        } elseif ($status === '0' || $status === 'inactive') {
+            $query->where('status', false);
+        }
+
+        if ($angkatan = trim((string) $request->query('angkatan', ''))) {
+            $query->whereHas('praktikan', function ($pq) use ($angkatan) {
+                $pq->where('angkatan', $angkatan);
+            });
+        }
+
+        if ($jurusan = trim((string) $request->query('jurusan', ''))) {
+            $query->whereHas('praktikan', function ($pq) use ($jurusan) {
+                $pq->where('jurusan', $jurusan);
+            });
+        }
+
+        $praktikumId = trim((string) $request->query('praktikum_id', ''));
+        $pendaftaranStatus = trim((string) $request->query('pendaftaran_status', ''));
+
+        if ($praktikumId === 'none' || $pendaftaranStatus === 'none') {
+            $query->whereDoesntHave('praktikan.pendaftarans');
+        } elseif ($praktikumId !== '' || $pendaftaranStatus !== '') {
+            $query->whereHas('praktikan.pendaftarans', function ($pq) use ($praktikumId, $pendaftaranStatus) {
+                if ($praktikumId !== '') {
+                    $pq->where('praktikum_id', $praktikumId);
+                }
+                if ($pendaftaranStatus !== '') {
+                    $pq->where('status', $pendaftaranStatus);
+                }
+            });
+        }
+
+        return $query;
+    }
+
+    public function index(Request $request)
     {
         $praktikanRole = Role::where('name', 'Praktikan')->first();
         if (!$praktikanRole) {
             return redirect()->back()->with('error', 'Role Praktikan tidak ditemukan.');
         }
-        $praktikans = User::where('role_id', $praktikanRole->id)
-            ->with('praktikan')
+
+        $praktikans = $this->buildFilteredQuery($request, $praktikanRole)
             ->orderBy('created_at', 'asc')
             ->get();
-        return view('admin.praktikan.index', compact('praktikans'));
+
+        $angkatans = Praktikan::whereNotNull('angkatan')
+            ->where('angkatan', '!=', '')
+            ->distinct()
+            ->orderBy('angkatan', 'desc')
+            ->pluck('angkatan');
+
+        $jurusans = Praktikan::whereNotNull('jurusan')
+            ->where('jurusan', '!=', '')
+            ->distinct()
+            ->orderBy('jurusan', 'asc')
+            ->pluck('jurusan');
+
+        $praktikums = Praktikum::orderBy('nama_praktikum', 'asc')
+            ->get(['id', 'kode_praktikum', 'nama_praktikum']);
+
+        return view('admin.praktikan.index', compact('praktikans', 'angkatans', 'jurusans', 'praktikums'));
+    }
+
+    public function export(Request $request)
+    {
+        $praktikanRole = Role::where('name', 'Praktikan')->first();
+        if (!$praktikanRole) {
+            return redirect()->back()->with('error', 'Role Praktikan tidak ditemukan.');
+        }
+
+        $praktikans = $this->buildFilteredQuery($request, $praktikanRole)
+            ->orderBy('created_at', 'asc')
+            ->get();
+
+        $filename = 'data-praktikan-' . now()->format('Y-m-d_His') . '.xlsx';
+
+        return Excel::download(new PraktikanExport($praktikans), $filename);
     }
 
     public function create()
