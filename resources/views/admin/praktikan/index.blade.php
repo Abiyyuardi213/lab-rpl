@@ -19,15 +19,19 @@
 
         <!-- Table Container -->
         <div class="rounded-xl border border-zinc-200 bg-white text-zinc-950 shadow-sm overflow-hidden">
-            <div class="p-6 pb-4 flex items-center justify-between gap-4 border-b border-zinc-100">
+            <div class="p-6 pb-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-zinc-100">
                 <div class="flex items-center gap-2 flex-1">
                     <div class="relative max-w-sm w-full">
                         <i class="fas fa-search absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500 text-xs"></i>
-                        <input type="text" id="customSearch" placeholder="Cari praktikan..."
-                            class="flex h-9 w-full rounded-md border border-zinc-200 bg-transparent px-3 py-1 pl-9 text-sm shadow-sm transition-colors placeholder:text-zinc-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950">
+                        <input type="text" id="customSearch" value="{{ request('search') }}" placeholder="Cari nama, NPM, email, atau no. HP..."
+                            class="flex h-9 w-full rounded-md border border-zinc-200 bg-transparent px-3 py-1 pl-9 pr-8 text-sm shadow-sm transition-colors placeholder:text-zinc-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950">
+                        <button type="button" id="resetSearchBtn" title="Reset Pencarian"
+                            class="{{ request('search') ? '' : 'hidden' }} absolute right-2 top-1/2 -translate-y-1/2 inline-flex h-5 w-5 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 transition-colors">
+                            <i class="fas fa-times text-[11px]"></i>
+                        </button>
                     </div>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                     <select id="customLength"
                         class="h-9 rounded-md border border-zinc-200 bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-950">
                         <option value="10">10 data</option>
@@ -35,6 +39,11 @@
                         <option value="50">50 data</option>
                         <option value="100">100 data</option>
                     </select>
+                    <a id="exportExcelBtn" href="{{ route('admin.praktikan.export', request()->query()) }}"
+                        class="inline-flex h-9 items-center justify-center rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow hover:bg-emerald-700 transition-colors">
+                        <i class="fas fa-file-excel mr-2 text-xs"></i>
+                        Export Excel
+                    </a>
                     <a href="{{ route('admin.praktikan.create') }}" data-spa
                         class="inline-flex h-9 items-center justify-center rounded-md bg-[#001f3f] px-4 py-2 text-sm font-medium text-white shadow hover:bg-[#002d5a] transition-colors">
                         <i class="fas fa-plus mr-2 text-xs"></i>
@@ -43,6 +52,94 @@
                 </div>
             </div>
 
+            <!-- Filter Bar -->
+            @php
+                $hasActiveFilters = collect(['search', 'status', 'angkatan', 'jurusan', 'praktikum_id', 'pendaftaran_status'])
+                    ->contains(fn ($key) => filled(request($key)));
+            @endphp
+            <form id="praktikanFilterForm" method="GET" action="{{ route('admin.praktikan.index') }}"
+                class="px-6 py-4 bg-zinc-50/60 border-b border-zinc-100">
+                <input type="hidden" name="search" id="filterSearchInput" value="{{ request('search') }}">
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                    <div class="space-y-1">
+                        <label for="filterStatus" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">Status Akun</label>
+                        <select name="status" id="filterStatus"
+                            class="filter-select h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-[#001f3f]">
+                            <option value="">Semua Status</option>
+                            <option value="1" {{ request('status') === '1' ? 'selected' : '' }}>Aktif</option>
+                            <option value="0" {{ request('status') === '0' ? 'selected' : '' }}>Non-Aktif</option>
+                        </select>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="filterAngkatan" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">Angkatan</label>
+                        <select name="angkatan" id="filterAngkatan"
+                            class="filter-select h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-[#001f3f]">
+                            <option value="">Semua Angkatan</option>
+                            @foreach ($angkatans as $angkatan)
+                                <option value="{{ $angkatan }}" {{ request('angkatan') == $angkatan ? 'selected' : '' }}>
+                                    {{ $angkatan }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="filterJurusan" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">Jurusan</label>
+                        <select name="jurusan" id="filterJurusan"
+                            class="filter-select h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-[#001f3f]">
+                            <option value="">Semua Jurusan</option>
+                            @foreach ($jurusans as $jurusan)
+                                <option value="{{ $jurusan }}" {{ request('jurusan') == $jurusan ? 'selected' : '' }}>
+                                    {{ $jurusan }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="filterPraktikum" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">Praktikum</label>
+                        <select name="praktikum_id" id="filterPraktikum"
+                            class="filter-select h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-[#001f3f]">
+                            <option value="">Semua Praktikum</option>
+                            <option value="none" {{ request('praktikum_id') === 'none' ? 'selected' : '' }}>Belum Daftar Praktikum</option>
+                            @foreach ($praktikums as $praktikum)
+                                <option value="{{ $praktikum->id }}" {{ request('praktikum_id') == $praktikum->id ? 'selected' : '' }}>
+                                    {{ $praktikum->nama_praktikum }}
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+
+                    <div class="space-y-1">
+                        <label for="filterPendaftaranStatus" class="block text-[10px] font-bold uppercase tracking-wider text-zinc-500">Status Pendaftaran</label>
+                        <select name="pendaftaran_status" id="filterPendaftaranStatus"
+                            class="filter-select h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 shadow-sm focus:outline-none focus:ring-1 focus:ring-[#001f3f]">
+                            <option value="">Semua Pendaftaran</option>
+                            <option value="none" {{ request('pendaftaran_status') === 'none' ? 'selected' : '' }}>Belum Mendaftar</option>
+                            <option value="pending" {{ request('pendaftaran_status') === 'pending' ? 'selected' : '' }}>Pending</option>
+                            <option value="verified" {{ request('pendaftaran_status') === 'verified' ? 'selected' : '' }}>Verified</option>
+                            <option value="rejected" {{ request('pendaftaran_status') === 'rejected' ? 'selected' : '' }}>Rejected</option>
+                            <option value="gugur" {{ request('pendaftaran_status') === 'gugur' ? 'selected' : '' }}>Gugur</option>
+                        </select>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                        <button type="submit"
+                            class="inline-flex h-9 flex-1 items-center justify-center rounded-md bg-zinc-900 px-3 text-xs font-semibold text-white shadow-sm hover:bg-zinc-800 transition-colors">
+                            <i class="fas fa-filter mr-1.5 text-[10px]"></i>
+                            Filter
+                        </button>
+                        <a href="{{ route('admin.praktikan.index') }}" id="resetFilterBtn"
+                            class="inline-flex h-9 items-center justify-center rounded-md border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-600 shadow-sm hover:bg-zinc-100 hover:text-zinc-900 transition-colors"
+                            title="Reset Filter & Pencarian">
+                            <i class="fas fa-rotate-left mr-1.5 text-[11px]"></i>
+                            Reset
+                        </a>
+                    </div>
+                </div>
+            </form>
+
             <div class="overflow-x-auto">
                 <table id="praktikanTable" class="w-full text-sm text-left">
                     <thead class="bg-zinc-50 border-b border-zinc-100 text-zinc-500 font-medium h-10">
@@ -50,6 +147,8 @@
                             <th class="px-6 align-middle font-medium text-zinc-500 w-12 text-center">NO</th>
                             <th class="px-6 align-middle font-medium text-zinc-500">NPM</th>
                             <th class="px-6 align-middle font-medium text-zinc-500">NAMA PRAKTIKAN</th>
+                            <th class="px-6 align-middle font-medium text-zinc-500">JURUSAN & ANGKATAN</th>
+                            <th class="px-6 align-middle font-medium text-zinc-500">NO. HP</th>
                             <th class="px-6 align-middle font-medium text-zinc-500 text-center">STATUS</th>
                             <th class="px-6 align-middle font-medium text-zinc-500 text-right">AKSI</th>
                         </tr>
@@ -78,6 +177,15 @@
                                         </div>
                                     </div>
                                 </td>
+                                <td class="px-6 py-4">
+                                    <div class="flex flex-col">
+                                        <span class="text-sm font-medium text-zinc-800">{{ $praktikan->jurusan ?: '-' }}</span>
+                                        <span class="text-xs text-zinc-500">
+                                            {{ $praktikan->angkatan ? 'Angkatan ' . $praktikan->angkatan : 'Angkatan -' }}
+                                        </span>
+                                    </div>
+                                </td>
+                                <td class="px-6 py-4 text-sm text-zinc-600">{{ $praktikan->no_hp ?: '-' }}</td>
                                 <td class="px-6 py-4 text-center">
                                     <button onclick="togglePraktikanStatus('{{ $praktikan->id }}', this)"
                                         class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-950 focus-visible:ring-offset-2 {{ $praktikan->status ? 'bg-emerald-500' : 'bg-zinc-200' }}">
@@ -180,7 +288,7 @@
                     },
                     columnDefs: [{
                         orderable: false,
-                        targets: [4]
+                        targets: [6]
                     }]
                 });
 
@@ -190,12 +298,78 @@
                     table.page('last').draw(false);
                 @endif
 
-                $('#customSearch').on('keyup', function() {
-                    table.search(this.value).draw();
+                function syncExportUrl(searchVal) {
+                    const exportBtn = document.getElementById('exportExcelBtn');
+                    if (!exportBtn) return;
+                    const url = new URL(exportBtn.href, window.location.origin);
+                    if (searchVal && searchVal.trim() !== '') {
+                        url.searchParams.set('search', searchVal.trim());
+                    } else {
+                        url.searchParams.delete('search');
+                    }
+                    exportBtn.href = url.toString();
+                }
+
+                function toggleResetSearchBtn(val) {
+                    if (val && val.trim() !== '') {
+                        $('#resetSearchBtn').removeClass('hidden');
+                    } else {
+                        $('#resetSearchBtn').addClass('hidden');
+                    }
+                }
+
+                const initialSearch = $('#customSearch').val() || '';
+                if (initialSearch !== '') {
+                    table.search(initialSearch).draw();
+                    syncExportUrl(initialSearch);
+                } else {
+                    const savedSearch = table.search();
+                    if (savedSearch) {
+                        $('#customSearch').val(savedSearch);
+                        $('#filterSearchInput').val(savedSearch);
+                        syncExportUrl(savedSearch);
+                    }
+                }
+                toggleResetSearchBtn($('#customSearch').val());
+
+                $('#customSearch').on('keyup input', function() {
+                    const val = this.value;
+                    table.search(val).draw();
+                    $('#filterSearchInput').val(val);
+                    syncExportUrl(val);
+                    toggleResetSearchBtn(val);
+                });
+
+                $('#resetSearchBtn').on('click', function() {
+                    $('#customSearch').val('');
+                    $('#filterSearchInput').val('');
+                    table.search('').draw();
+                    syncExportUrl('');
+                    toggleResetSearchBtn('');
+
+                    const currentUrl = new URL(window.location.href);
+                    if (currentUrl.searchParams.has('search')) {
+                        currentUrl.searchParams.delete('search');
+                        window.location.href = currentUrl.toString();
+                    }
+                });
+
+                $('#resetFilterBtn').on('click', function() {
+                    table.state.clear();
+                    table.search('');
                 });
 
                 $('#customLength').on('change', function() {
                     table.page.len($(this).val()).draw();
+                });
+
+                $('.filter-select').on('change', function() {
+                    $('#filterSearchInput').val($('#customSearch').val() || '');
+                    $('#praktikanFilterForm').submit();
+                });
+
+                $('#praktikanFilterForm').on('submit', function() {
+                    $('#filterSearchInput').val($('#customSearch').val() || '');
                 });
             }
         });

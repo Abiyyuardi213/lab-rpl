@@ -135,6 +135,7 @@ Route::middleware('auth')->group(function () {
         Route::patch('/profile/update', [\App\Http\Controllers\ProfileController::class, 'update'])->name('profile.update');
 
         // Praktikan Management
+        Route::get('praktikan/export', [\App\Http\Controllers\PraktikanController::class, 'export'])->name('praktikan.export');
         Route::resource('praktikan', \App\Http\Controllers\PraktikanController::class);
         Route::patch('praktikan/{id}/toggle-status', [\App\Http\Controllers\PraktikanController::class, 'toggleStatus'])->name('praktikan.toggle-status');
         Route::post('praktikan/{id}/impersonate', [\App\Http\Controllers\PraktikanController::class, 'impersonate'])->name('praktikan.impersonate');
